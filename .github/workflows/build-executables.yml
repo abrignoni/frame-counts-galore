@@ -30,6 +30,15 @@ jobs:
           - os: ubuntu-22.04-arm
             label: linux-arm64
     steps:
+      # A tag must not ship an unsigned Windows build. Without the signing settings a pull
+      # request or a test build still builds; a release stops here.
+      - name: Windows, refuse an unsigned release
+        if: runner.os == 'Windows' && (startsWith(github.ref, 'refs/tags/v')) && vars.AZURE_SIGNING_ACCOUNT == ''
+        shell: bash
+        run: |
+          echo "::error::AZURE_SIGNING_ACCOUNT is not set; a release must be signed on Windows"
+          exit 1
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -171,15 +180,211 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: frame-counts-galore-${{ matrix.label }}
+          # Windows builds go to the signing job; the release takes only what it signed.
+          name: ${{ runner.os == 'Windows' && 'unsigned' || 'frame-counts-galore' }}-${{ matrix.label }}
           path: |
             frame-counts-galore-*.zip
             frame-counts-galore-*.tar.gz
           if-no-files-found: error
 
+  # One job signs both Windows builds, because Azure's signing action does not run on
+  # Windows on ARM. It checks out no code and runs nothing that was built: it holds the
+  # sign-in, which Azure gives only to this repository's `signing` environment, and the
+  # environment admits only main and v* tags. It does not run for a pull request. The
+  # actions are pinned to commits, since a tag can be moved to other code.
+  sign-windows:
+    name: sign Windows
+    needs: build
+    if: github.event_name != 'pull_request' && vars.AZURE_SIGNING_ACCOUNT != ''
+    runs-on: windows-latest
+    environment: signing
+    timeout-minutes: 30
+    permissions:
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Collect the unsigned Windows zips
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: zips
+          pattern: unsigned-*
+          merge-multiple: true
+
+      - name: Unpack them
+        run: |
+          ls -l zips/*.zip
+          for z in zips/*.zip; do
+            7z l -slt "$z" | grep '^Path = ' | sed 1d | sort > "$z.members"
+            7z x -bd -o"programs" "$z" > /dev/null
+          done
+          find programs -iname '*.exe' | sort
+
+      - name: Sign in to Azure
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906  # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # The certificate lasts three days. The timestamp keeps the signature good after that.
+      - name: Sign every executable
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82  # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\programs
+          files-folder-filter: exe
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+
+      # Each zip holds one folder named like the zip. Its SHA256SUMS.txt was written before
+      # signing, so it is written again over the same names; the zip must come back with
+      # exactly the members it had.
+      - name: Put them back in their zips
+        run: |
+          for z in zips/*.zip; do
+            top="$(basename "$z" .zip)"
+            test -d "programs/$top" || { echo "::error::$z does not hold $top/"; exit 1; }
+            if [ -f "programs/$top/SHA256SUMS.txt" ]; then
+              (cd "programs/$top" && sed 's/^[0-9a-f]* [ *]//' SHA256SUMS.txt > "$RUNNER_TEMP/names" \
+                && xargs -d '\n' sha256sum < "$RUNNER_TEMP/names" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+            fi
+            rm "$z"
+            (cd programs && 7z a -bd "../$z" "$top" > /dev/null)
+            7z l -slt "$z" | grep '^Path = ' | sed 1d | sort | diff "$z.members" - \
+              || { echo "::error::$z came back with other members"; exit 1; }
+            rm "$z.members"
+          done
+          ls -l zips
+
+      - name: Upload the signed zips
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: signed-windows
+          path: zips/*.zip
+          if-no-files-found: error
+
+  # Signing appends to each executable, and a one-file executable finds its own archive by
+  # reading back from its end, so each is run again as signed, on its own architecture,
+  # before it ships. Only what passes here goes to the release.
+  check-windows:
+    name: check signed (${{ matrix.label }})
+    needs: sign-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows-x64
+          - os: windows-11-arm
+            label: windows-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch the zip as built
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: unsigned-${{ matrix.label }}
+          path: check/unsigned
+
+      - name: Fetch the signed zips
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: signed-windows
+          path: check/signed
+
+      - name: Unpack this architecture's zip, before and after signing
+        run: |
+          for kind in unsigned signed; do
+            z="$(ls check/$kind/*-${{ matrix.label }}.zip)"
+            7z x -bd -o"check/$kind/x" "$z" > /dev/null
+            (cd check/$kind/x && find . -type f | sort) > "check/$kind.files"
+          done
+          diff check/unsigned.files check/signed.files || { echo "::error::signing changed the zip's files"; exit 1; }
+          echo "ZIP=$(ls check/signed/*-${{ matrix.label }}.zip)" >> "$GITHUB_ENV"
+          echo "SIGNED=$(cd check/signed/x/* && pwd -W)" >> "$GITHUB_ENV"
+          echo "UNSIGNED=$(cd check/unsigned/x/* && pwd -W)" >> "$GITHUB_ENV"
+
+      - name: Check every executable is signed by Alexis Brignoni, with a timestamp
+        shell: powershell
+        run: |
+          $exes = @(Get-ChildItem -Recurse -Filter *.exe -LiteralPath $env:SIGNED)
+          if ($exes.Count -eq 0) { Write-Error "no executables in $env:ZIP"; exit 1 }
+          $bad = 0
+          foreach ($e in $exes) {
+            $s = Get-AuthenticodeSignature -LiteralPath $e.FullName
+            $signer = [string]$s.SignerCertificate.Subject
+            $stamped = [bool]$s.TimeStamperCertificate
+            "{0}  status={1}  signer={2}  timestamped={3}" -f $e.Name, $s.Status, $signer, $stamped
+            if ($s.Status -ne 'Valid' -or $signer -notmatch '(^|, )CN=Alexis Brignoni(,|$)' -or -not $stamped) { $bad++ }
+          }
+          if ($bad) { Write-Error "$bad executable(s) not validly signed and timestamped by Alexis Brignoni"; exit 1 }
+
+      - name: Check the sums inside the zip
+        run: |
+          cd "$SIGNED"
+          if [ -f SHA256SUMS.txt ]; then sha256sum -c SHA256SUMS.txt; else echo "no SHA256SUMS.txt in this zip"; fi
+
+      - name: Run the signed command line executable on the damaged test videos
+        timeout-minutes: 5
+        shell: python
+        run: |
+          import glob, json, os, subprocess, sys
+          exe = os.path.join(os.environ["SIGNED"], "video_processor_cli.exe")
+          r = subprocess.run([exe, "-i", os.path.join("test_videos", "corrupt"), "-o", "smoke_out", "--estimate"],
+                             capture_output=True, text=True, timeout=240)
+          print(r.stdout[-4000:]); print(r.stderr[-4000:])
+          assert r.returncode == 0, "exe exited non-zero"
+          manifest = json.load(open(glob.glob("smoke_out/case_*/case_provenance_manifest.json")[0]))
+          expected = {
+              "h264_bframes_137_faststart.mp4": (137, 0),
+              "h264_bframes_137_faststart_midcorrupt.mp4": (135, 2),
+              "h264_nobframes_137_midcorrupt.mp4": (135, 2),
+              "h264_bframes_137_faststart_truncated.mp4": (96, 1),
+              "mpeg2_180_midcorrupt.ts": (178, 0),
+              "mpeg2_180_truncated.ts": (71, 0),
+          }
+          got = {os.path.basename(v["video"]): (v["frames"], v["corrupt_packets"]) for v in manifest["videos_processed"]}
+          assert got == expected, f"expected {expected}\ngot {got}"
+          print("the signed executable decoded the test videos with the expected counts")
+
+      - name: Check the signed graphical executable opens its window with the logo
+        shell: python
+        run: |
+          import json, os, subprocess
+          exe = os.path.join(os.environ["SIGNED"], "video_processor_gui.exe")
+          out = os.path.abspath("smoke_gui.json")
+          subprocess.run([exe], env=dict(os.environ, FRAMES_GALORE_SMOKE=out), timeout=180, stdin=subprocess.DEVNULL)
+          facts = json.load(open(out))
+          print(facts)
+          assert facts["window"] == "CustomTkinter" and facts["frozen"] and facts["assets"], facts
+          assert facts["logo"] and facts["icon"], "the window has no logo or no icon"
+
+      - name: Upload the signed zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: frame-counts-galore-${{ matrix.label }}
+          path: ${{ env.ZIP }}
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, check-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -189,6 +394,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          pattern: frame-counts-galore-*
           merge-multiple: true
 
       - name: Checksums of the archives
