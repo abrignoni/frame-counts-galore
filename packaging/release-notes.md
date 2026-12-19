@@ -13,7 +13,7 @@ Every archive was built by the `Build executables` workflow on a GitHub-hosted r
 
 **Caveats**
 
-- The executables are not code-signed or notarised. Windows SmartScreen will warn on first launch (choose More info, then Run anyway). macOS Gatekeeper refuses the app until you right-click it and choose Open, or remove the quarantine attribute with `xattr -dr com.apple.quarantine`. The README inside each archive has the exact steps.
+- The Windows executables are code-signed as Alexis Brignoni, and each was run again after signing on its own architecture. Windows SmartScreen may still warn on first launch (choose More info, then Run anyway). The macOS and Linux executables are not code-signed or notarised: macOS Gatekeeper refuses the app until you right-click it and choose Open, or remove the quarantine attribute with `xattr -dr com.apple.quarantine`. The README inside each archive has the exact steps.
 - Single-file executables unpack to a temporary folder on every start, so the first launch can take 10 to 20 seconds.
 - The Linux builds need an X11 or XWayland display for the graphical front end.
 - Full forensic mode writes one PNG per frame, roughly 1 to 2 MB each at 1080p. Use the estimate before processing long material.

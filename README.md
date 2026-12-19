@@ -205,7 +205,7 @@ Each [release](https://github.com/abrignoni/frame-counts-galore/releases) carrie
 
 Things to know before running one:
 
-- **They are not code-signed or notarised.** Windows SmartScreen warns on first launch (More info, then Run anyway). macOS Gatekeeper refuses the app until you right-click it and choose Open, or clear the quarantine attribute with `xattr -dr com.apple.quarantine <file>`. The README inside each archive repeats the exact steps.
+- **The Windows executables are code-signed as Alexis Brignoni** (earlier releases are not); Windows SmartScreen may still warn on first launch (More info, then Run anyway). **The macOS and Linux ones are not code-signed or notarised.** macOS Gatekeeper refuses the app until you right-click it and choose Open, or clear the quarantine attribute with `xattr -dr com.apple.quarantine <file>`. The README inside each archive repeats the exact steps.
 - Single-file executables unpack to a temporary folder on every start, so the first launch can take 10 to 20 seconds.
 - The Linux builds are made on Ubuntu 22.04 and need glibc 2.35 or newer; the graphical front end needs an X11 or XWayland display.
 - Verify the download against `SHA256SUMS.txt` before use. The release page also lists the checksum of every archive.

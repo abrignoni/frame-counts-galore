@@ -17,8 +17,9 @@ Each executable is a single file with Python, PyAV and the FFmpeg libraries bund
 No installation is needed and no system FFmpeg is used. The first start can take 10 to
 20 seconds while the file unpacks to a temporary folder; later starts are faster.
 
-The executables are NOT code-signed or notarised.
-  Windows: SmartScreen warns on first launch. Choose "More info", then "Run anyway".
+The Windows executables are code-signed as Alexis Brignoni. The macOS and Linux
+executables are NOT code-signed or notarised.
+  Windows: SmartScreen may still warn on first launch. Choose "More info", then "Run anyway".
   macOS:   Gatekeeper refuses an app downloaded from the internet that is not
            notarised. Either right-click (Control-click) the app and choose Open, or
            remove the quarantine attribute in Terminal:
